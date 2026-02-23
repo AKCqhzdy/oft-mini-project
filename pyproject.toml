@@ -8,6 +8,7 @@ dependencies = [
     "accelerate>=1.12.0",
     "datasets>=4.5.0",
     "evaluate>=0.4.6",
+    "hf-transfer>=0.1.9",
     "matplotlib>=3.10.8",
     "peft>=0.18.1",
     "scikit-learn>=1.7.2",

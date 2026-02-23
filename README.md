@@ -29,7 +29,27 @@ uv sync
 ### 运行训练
 
 ```bash
-python train_cpu.py
+uv run python train_cpu.py
+```
+
+### 运行 GPU 训练（Qwen2.5-1.5B + OFT）
+
+先做小规模冒烟测试（推荐）：
+
+```bash
+uv run python train_gpu_qwen_oft.py --smoke --gradient_checkpointing
+```
+
+全量训练：
+
+```bash
+uv run python train_gpu_qwen_oft.py --gradient_checkpointing
+```
+
+如需强制 fp16（默认优先 bf16）：
+
+```bash
+uv run python train_gpu_qwen_oft.py --smoke --gradient_checkpointing --fp16
 ```
 
 ## 项目配置
@@ -39,12 +59,20 @@ python train_cpu.py
 - **方法**：OFT (Orthogonal Finetuning)
 - **运行时间**：~1-2 分钟（CPU极速验证模式）
 
+GPU 路径（新增）：
+- **模型**：Qwen/Qwen2.5-1.5B
+- **数据集**：GLUE/SST-2
+- **方法**：OFT
+- **脚本**：`train_gpu_qwen_oft.py`
+
 ## 输出
 
 训练结果保存在 `outputs/` 目录下，包含：
 - 模型检查点
 - 训练日志
 - 评价指标
+- loss 曲线图（`loss_curve.png`）
+- 结果汇总（`results.txt`）
 
 ## 依赖管理
 
