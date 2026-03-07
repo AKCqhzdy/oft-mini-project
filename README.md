@@ -1,82 +1,103 @@
 # OFT Mini Project
 
-OFT (Orthogonal Finetuning) 文本分类训练实验项目
+Parameter-efficient finetuning of a pretrained Qwen model using OFT (Orthogonal Finetuning) on GLUE/SST-2 sentiment classification.
 
-## 快速开始
+## Project Scope
 
-### 环境要求
+- **Foundation model**: Qwen2.5-1.5B (local path by default)
+- **Downstream task**: Binary sentiment classification (SST-2)
+- **Method**: OFT via PEFT
+- **Hardware**: Single RTX 4090
+
+## Environment Setup
+
+### Requirements
+
 - Python >= 3.10
-- PyTorch >= 2.10.0
+- CUDA-enabled PyTorch environment
 
-### 安装步骤
+### Install
 
-```bash
-# 1. 创建虚拟环境
-python -m venv .venv
-source .venv/bin/activate  # Linux/Mac
-# 或
-.venv\Scripts\activate  # Windows
-
-# 2. 安装依赖
-pip install -e .
-```
-
-或使用 uv 更快：
 ```bash
 uv sync
 ```
 
-### 运行训练
+Or with pip:
 
 ```bash
-uv run python train_cpu.py
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
 ```
 
-### 运行 GPU 训练（Qwen2.5-1.5B + OFT）
+## Scripts
 
-先做小规模冒烟测试（推荐）：
+- `train_gpu_qwen_oft.py`: OFT finetuning + evaluation + loss/accuracy curves
+- `eval_gpu_qwen_baseline.py`: baseline evaluation only (no training)
+
+## Reproduction Commands
+
+### 1) Baseline (Before Finetuning, No Training)
 
 ```bash
-uv run python train_gpu_qwen_oft.py --smoke --gradient_checkpointing
+uv run python eval_gpu_qwen_baseline.py
 ```
 
-全量训练：
+Quick smoke test:
+
+```bash
+uv run python eval_gpu_qwen_baseline.py --smoke
+```
+
+### 2) OFT Finetuning
+
+Full training:
 
 ```bash
 uv run python train_gpu_qwen_oft.py --gradient_checkpointing
 ```
 
-如需强制 fp16（默认优先 bf16）：
+Smoke test:
 
 ```bash
-uv run python train_gpu_qwen_oft.py --smoke --gradient_checkpointing --fp16
+uv run python train_gpu_qwen_oft.py --smoke --gradient_checkpointing
 ```
 
-## 项目配置
+Force fp16:
 
-- **模型**：DistilBERT Base Uncased
-- **数据集**：SST-2 (情感分类)
-- **方法**：OFT (Orthogonal Finetuning)
-- **运行时间**：~1-2 分钟（CPU极速验证模式）
-
-GPU 路径（新增）：
-- **模型**：Qwen/Qwen2.5-1.5B
-- **数据集**：GLUE/SST-2
-- **方法**：OFT
-- **脚本**：`train_gpu_qwen_oft.py`
-
-## 输出
-
-训练结果保存在 `outputs/` 目录下，包含：
-- 模型检查点
-- 训练日志
-- 评价指标
-- loss 曲线图（`loss_curve.png`）
-- 结果汇总（`results.txt`）
-
-## 依赖管理
-
-使用 `uv.lock` 文件确保再现性。更新依赖时：
 ```bash
-uv pip compile pyproject.toml
+uv run python train_gpu_qwen_oft.py --gradient_checkpointing --fp16
 ```
+
+## Current Default Hyperparameters (OFT)
+
+- `learning_rate=1e-4`
+- `weight_decay=0.05`
+- `warmup_ratio=0.06`
+- `num_epochs=3`
+- `oft_block_size=32`
+- `module_dropout=0.05`
+- `early_stopping_patience=1`
+
+## Output Artifacts
+
+Outputs are stored under `outputs/`:
+
+- Training checkpoints
+- `loss_curve.png` (train loss + eval accuracy)
+- `results.txt` (final metrics summary)
+- `trainer_state.json` in checkpoints (full logging history)
+
+## Experimental Snapshot
+
+From completed runs in this repo:
+
+- Previous OFT run (`oft_qwen_sst2_20260301_103721`): final accuracy **0.9622**
+- Updated OFT run (`oft_qwen_sst2_20260301_125528`): final accuracy **0.9667**
+- Absolute improvement: **+0.45%**
+
+## Notes
+
+- The default model path is local: `/root/autodl-tmp/qwen/Qwen2___5-1___5B`.
+- If your model path differs, pass `--model_name <your_path_or_hf_id>`.
+- For report writing, use baseline results from `eval_gpu_qwen_baseline.py` and finetuned results from `train_gpu_qwen_oft.py`.

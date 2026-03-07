@@ -1,6 +1,6 @@
 """
-Qwen OFT 文本分类训练脚本 - RTX4090 GPU 版
-默认使用 GLUE/SST-2，先进行小规模冒烟测试，再支持全量训练。
+Qwen OFT text classification training script - RTX 4090 GPU version
+Defaults to GLUE/SST-2. Supports small-scale smoke testing before full training.
 """
 
 import argparse
@@ -17,6 +17,7 @@ from transformers import (
     AutoModelForSequenceClassification,
     AutoTokenizer,
     DataCollatorWithPadding,
+    EarlyStoppingCallback,
     Trainer,
     TrainingArguments,
 )
@@ -32,24 +33,36 @@ def parse_args():
     parser.add_argument("--train_split", type=str, default="train")
     parser.add_argument("--eval_split", type=str, default="validation")
 
-    parser.add_argument("--max_length", type=int, default=256)
-    parser.add_argument("--learning_rate", type=float, default=2e-4)
-    parser.add_argument("--weight_decay", type=float, default=0.01)
+    parser.add_argument("--max_length", type=int, default=128)
+    parser.add_argument("--learning_rate", type=float, default=1e-4)
+    parser.add_argument("--weight_decay", type=float, default=0.05)
     parser.add_argument("--num_epochs", type=int, default=3)
-    parser.add_argument("--batch_size", type=int, default=2)
-    parser.add_argument("--eval_batch_size", type=int, default=4)
-    parser.add_argument("--gradient_accumulation_steps", type=int, default=8)
-    parser.add_argument("--warmup_ratio", type=float, default=0.03)
+    parser.add_argument("--batch_size", type=int, default=8)
+    parser.add_argument("--eval_batch_size", type=int, default=8)
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=4)
+    parser.add_argument("--warmup_ratio", type=float, default=0.06)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--early_stopping_patience",
+        type=int,
+        default=1,
+        help="Early stopping patience in evaluation calls. Set <=0 to disable.",
+    )
+    parser.add_argument(
+        "--early_stopping_threshold",
+        type=float,
+        default=0.0,
+        help="Minimum metric improvement to reset early stopping patience.",
+    )
 
-    parser.add_argument("--smoke", action="store_true", help="启用小规模冒烟测试")
+    parser.add_argument("--smoke", action="store_true", help="Enable small-scale smoke testing")
     parser.add_argument("--max_train_samples", type=int, default=256)
     parser.add_argument("--max_eval_samples", type=int, default=64)
 
-    parser.add_argument("--oft_block_size", type=int, default=64)
-    parser.add_argument("--module_dropout", type=float, default=0.1)
+    parser.add_argument("--oft_block_size", type=int, default=32)
+    parser.add_argument("--module_dropout", type=float, default=0.05)
     parser.add_argument("--gradient_checkpointing", action="store_true")
-    parser.add_argument("--fp16", action="store_true", help="强制使用 fp16（默认优先 bf16）")
+    parser.add_argument("--fp16", action="store_true", help="Force using fp16 (defaults to bf16 if supported)")
 
     parser.add_argument("--output_root", type=str, default="./outputs/gpu")
 
@@ -64,8 +77,8 @@ def load_data(args):
 
     if args.train_split not in dataset or args.eval_split not in dataset:
         raise ValueError(
-            f"数据集缺少指定 split。可用 split: {list(dataset.keys())}, "
-            f"收到 train={args.train_split}, eval={args.eval_split}"
+            f"Dataset missing specified split. Available splits: {list(dataset.keys())}, "
+            f"Received train={args.train_split}, eval={args.eval_split}"
         )
 
     train_dataset = dataset[args.train_split]
@@ -94,7 +107,7 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type != "cuda":
-        raise RuntimeError("未检测到 CUDA 设备。该脚本面向 RTX4090 GPU 训练。")
+        raise RuntimeError("CUDA device not detected. This script is intended for RTX 4090 GPU training.")
 
     use_bf16 = torch.cuda.is_bf16_supported() and not args.fp16
     use_fp16 = args.fp16 or not use_bf16
@@ -105,35 +118,35 @@ def main():
     )
     os.makedirs(output_dir, exist_ok=True)
 
-    print(f"🚀 使用设备: {device} ({torch.cuda.get_device_name(0)})")
+    print(f"🚀 Using device: {device} ({torch.cuda.get_device_name(0)})")
     print("=" * 50)
-    print("📊 实验配置:")
-    print(f"   模型: {args.model_name}")
-    print(f"   数据集: {args.dataset_name}/{args.dataset_config}")
-    print(f"   模式: {'SMOKE' if args.smoke else 'FULL'}")
-    print(f"   精度: {'bf16' if use_bf16 else 'fp16'}")
-    print(f"   输出目录: {output_dir}")
+    print("📊 Experiment Config:")
+    print(f"   Model: {args.model_name}")
+    print(f"   Dataset: {args.dataset_name}/{args.dataset_config}")
+    print(f"   Mode: {'SMOKE' if args.smoke else 'FULL'}")
+    print(f"   Precision: {'bf16' if use_bf16 else 'fp16'}")
+    print(f"   Output Dir: {output_dir}")
     print("=" * 50)
 
-    print("\n📂 1. 加载数据集...")
+    print("\n📂 1. Loading dataset...")
     try:
         train_dataset, eval_dataset = load_data(args)
     except Exception as exc:
         raise RuntimeError(
-            "加载数据集失败。当前环境可能无法访问 Hugging Face。\n"
-            "请检查网络/代理，或先在可联网环境预下载数据集缓存后再运行。\n"
-            f"原始错误: {exc}"
+            "Failed to load dataset. The current environment might not have access to Hugging Face.\n"
+            "Please check your network/proxy, or pre-download the dataset cache in an online environment.\n"
+            f"Original error: {exc}"
         ) from exc
     num_labels = get_num_labels(train_dataset, args.label_column)
 
-    print("\n🔤 2. 加载 tokenizer...")
+    print("\n🔤 2. Loading tokenizer...")
     try:
         tokenizer = AutoTokenizer.from_pretrained(args.model_name, trust_remote_code=True)
     except Exception as exc:
         raise RuntimeError(
-            "加载 tokenizer 失败。当前环境可能无法访问 Hugging Face 或模型未授权。\n"
-            "请检查网络与模型访问权限，必要时先登录: huggingface-cli login\n"
-            f"原始错误: {exc}"
+            "Failed to load tokenizer. Network issue or model not authorized.\n"
+            "Please check network and model access permissions, or run: huggingface-cli login\n"
+            f"Original error: {exc}"
         ) from exc
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -165,7 +178,7 @@ def main():
 
     data_collator = DataCollatorWithPadding(tokenizer=tokenizer)
 
-    print("\n🤖 3. 加载 Qwen 分类模型...")
+    print("\n🤖 3. Loading Qwen classification model...")
     try:
         model = AutoModelForSequenceClassification.from_pretrained(
             args.model_name,
@@ -174,14 +187,14 @@ def main():
         )
     except Exception as exc:
         raise RuntimeError(
-            "加载模型失败。当前环境可能无法访问 Hugging Face、显存不足，或模型未授权。\n"
-            "请确认网络可用、已登录 Hugging Face，并检查 GPU 显存占用。\n"
-            f"原始错误: {exc}"
+            "Failed to load model. OOM, network issue, or model not authorized.\n"
+            "Ensure network is available, Hugging Face is logged in, and check GPU memory usage.\n"
+            f"Original error: {exc}"
         ) from exc
     model.config.pad_token_id = tokenizer.pad_token_id
     model = model.to(device)
 
-    print("\n🔄 4. 配置 OFT...")
+    print("\n🔄 4. Configuring OFT...")
     oft_config = OFTConfig(
         oft_block_size=args.oft_block_size,
         use_cayley_neumann=True,
@@ -193,9 +206,9 @@ def main():
     peft_model = get_peft_model(model, oft_config)
     trainable = peft_model.num_parameters(only_trainable=True)
     total = peft_model.num_parameters()
-    print(f"   可训练参数: {trainable/1e6:.2f}M ({trainable/total*100:.2f}%)")
+    print(f"   Trainable parameters: {trainable/1e6:.2f}M ({trainable/total*100:.2f}%)")
 
-    print("\n⚙️ 5. 配置训练参数...")
+    print("\n⚙️ 5. Configuring training arguments...")
     training_args = TrainingArguments(
         output_dir=output_dir,
         learning_rate=args.learning_rate,
@@ -234,14 +247,25 @@ def main():
         processing_class=tokenizer,
         data_collator=data_collator,
         compute_metrics=compute_metrics,
+        callbacks=(
+            [
+                EarlyStoppingCallback(
+                    early_stopping_patience=args.early_stopping_patience,
+                    early_stopping_threshold=args.early_stopping_threshold,
+                )
+            ]
+            if args.early_stopping_patience > 0
+            else None
+        ),
     )
 
-    print("\n🚀 6. 开始训练...")
+    print("\n🚀 6. Starting training...")
     train_result = trainer.train()
 
-    print("\n📈 7. 绘制损失曲线...")
+    print("\n📈 7. Plotting loss curves...")
     logs = trainer.state.log_history
     train_losses = [log["loss"] for log in logs if "loss" in log]
+    eval_epochs = [log["epoch"] for log in logs if "eval_accuracy" in log]
     eval_accuracies = [log["eval_accuracy"] for log in logs if "eval_accuracy" in log]
 
     plt.figure(figsize=(10, 4))
@@ -253,31 +277,33 @@ def main():
     plt.grid(True)
 
     plt.subplot(1, 2, 2)
-    plt.plot(eval_accuracies, marker="o", color="orange")
+    plt.plot(eval_epochs, eval_accuracies, marker="o", color="orange")
     plt.xlabel("Epoch")
     plt.ylabel("Accuracy")
     plt.title("Evaluation Accuracy")
+    if eval_epochs:
+        plt.xticks(eval_epochs)
     plt.grid(True)
 
     plt.tight_layout()
     plt.savefig(f"{output_dir}/loss_curve.png", dpi=150)
-    print(f"   损失曲线已保存: {output_dir}/loss_curve.png")
+    print(f"   Loss curve saved to: {output_dir}/loss_curve.png")
 
     final_metrics = trainer.evaluate()
 
     with open(f"{output_dir}/results.txt", "w") as f:
-        f.write(f"设备: {device} ({torch.cuda.get_device_name(0)})\n")
-        f.write(f"模型: {args.model_name}\n")
-        f.write(f"数据集: {args.dataset_name}/{args.dataset_config}\n")
-        f.write(f"模式: {'SMOKE' if args.smoke else 'FULL'}\n")
-        f.write(f"训练样本数: {len(train_dataset)}\n")
-        f.write(f"验证样本数: {len(eval_dataset)}\n")
-        f.write(f"可训练参数: {trainable/1e6:.2f}M\n")
-        f.write(f"最终准确率: {final_metrics['eval_accuracy']:.4f}\n")
-        f.write(f"训练总耗时: {train_result.metrics['train_runtime']:.2f}秒\n")
+        f.write(f"Device: {device} ({torch.cuda.get_device_name(0)})\n")
+        f.write(f"Model: {args.model_name}\n")
+        f.write(f"Dataset: {args.dataset_name}/{args.dataset_config}\n")
+        f.write(f"Mode: {'SMOKE' if args.smoke else 'FULL'}\n")
+        f.write(f"Training Samples: {len(train_dataset)}\n")
+        f.write(f"Evaluation Samples: {len(eval_dataset)}\n")
+        f.write(f"Trainable Parameters: {trainable/1e6:.2f}M\n")
+        f.write(f"Final Accuracy: {final_metrics['eval_accuracy']:.4f}\n")
+        f.write(f"Total Training Time: {train_result.metrics['train_runtime']:.2f}s\n")
 
-    print(f"\n✅ 训练完成！耗时 {train_result.metrics['train_runtime']:.2f}秒")
-    print(f"✅ 结果和图表保存在: {output_dir}")
+    print(f"\n✅ Training completed! Time elapsed: {train_result.metrics['train_runtime']:.2f}s")
+    print(f"✅ Results and charts saved to: {output_dir}")
 
 
 if __name__ == "__main__":
